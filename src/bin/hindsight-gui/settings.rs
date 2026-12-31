@@ -608,7 +608,35 @@ fn general_page(cfg: &Shared, lib: &Rc<Library>, dialog: &adw::PreferencesDialog
     let c = cfg.borrow().clone();
 
     let clip = adw::PreferencesGroup::builder().title("Clippen").build();
-    clip.add(&key_row(cfg));
+    if hindsight::portal::active() {
+        let row = adw::ActionRow::builder()
+            .title("Clip-Taste")
+            .subtitle("Globales Tastenkürzel im Desktop einrichten")
+            .activatable(true)
+            .build();
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row.connect_activated(glib::clone!(
+            #[weak]
+            dialog,
+            move |_| {
+                let dialog = dialog.clone();
+                background(
+                    || ipc::send(&Request::ConfigureShortcut),
+                    move |reply| {
+                        let message = match reply {
+                            Some(r) if r.ok => return,
+                            Some(r) => r.message,
+                            None => "Bitte zuerst den Puffer einschalten".into(),
+                        };
+                        dialog.add_toast(adw::Toast::new(&message));
+                    },
+                );
+            }
+        ));
+        clip.add(&row);
+    } else {
+        clip.add(&key_row(cfg));
+    }
     let k = cfg.clone();
     clip.add(&switch(
         "Meldung nach dem Speichern",
