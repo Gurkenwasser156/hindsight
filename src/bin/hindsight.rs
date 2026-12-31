@@ -1,5 +1,8 @@
 //! Hintergrunddienst und Kommandozeile.
 //! Der Dienst hält den Replay-Puffer (gpu-screen-recorder) am Laufen und speichert auf Tastendruck.
+#[path = "hindsight/tray.rs"]
+mod tray;
+
 use hindsight::config::Config;
 use hindsight::ipc::{self, Reply, Request, Status};
 use hindsight::{hypr, media, niri, portal};
@@ -261,21 +264,16 @@ impl Daemon {
         }
     }
 
-    fn status(&self) -> Reply {
+    fn status(&self) -> Status {
         let st = self.state.lock().unwrap();
         let filled = st.since.map_or(0, |s| (s.elapsed().as_secs() as u32).min(st.cfg.buffer_seconds));
-        let status = Status {
+        Status {
             recording: st.pid.is_some(),
             wanted: st.wanted,
             filled_seconds: filled,
             // Läuft die Aufnahme wieder stabil, ist der alte Fehler erledigt.
             error: st.error.clone().filter(|_| st.since.is_none_or(|s| s.elapsed().as_secs() < 4)),
             key_error: st.key_error.clone(),
-        };
-        Reply {
-            ok: true,
-            status: Some(status),
-            ..Reply::default()
         }
     }
 
@@ -381,7 +379,11 @@ impl Daemon {
         let mut quit = false;
         let reply = match serde_json::from_str(&line) {
             Ok(Request::Save { seconds }) => self.save(seconds.filter(|s| *s > 0)),
-            Ok(Request::Status) => self.status(),
+            Ok(Request::Status) => Reply {
+                ok: true,
+                status: Some(self.status()),
+                ..Reply::default()
+            },
             Ok(Request::Reload) => self.reload(),
             Ok(Request::ConfigureShortcut) => {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -451,20 +453,26 @@ fn notify_saved(path: PathBuf) {
             .args(["--", "Clip gespeichert", &body])
             .output();
         if out.is_ok_and(|o| !o.stdout.trim_ascii().is_empty()) {
-            let gui = std::env::current_exe()
-                .ok()
-                .map(|e| e.with_file_name("hindsight-gui"))
-                .filter(|p| p.exists());
-            let c = Command::new(gui.unwrap_or_else(|| "hindsight-gui".into()))
-                .arg("--edit")
-                .arg(&path)
-                .process_group(0)
-                .spawn();
-            if let Ok(mut c) = c {
-                let _ = c.wait();
-            }
+            open_gui(Some(path), None);
         }
     });
+}
+
+fn open_gui(edit: Option<PathBuf>, token: Option<String>) {
+    let gui = std::env::current_exe()
+        .ok()
+        .map(|e| e.with_file_name("hindsight-gui"))
+        .filter(|p| p.exists());
+    let mut command = Command::new(gui.unwrap_or_else(|| "hindsight-gui".into()));
+    if let Some(path) = edit {
+        command.arg("--edit").arg(path);
+    }
+    if let Some(token) = token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    if let Err(e) = command.process_group(0).status() {
+        eprintln!("Hindsight-Fenster: {e}");
+    }
 }
 
 fn daemon() -> Result<(), String> {
@@ -532,6 +540,7 @@ fn daemon() -> Result<(), String> {
         std::thread::spawn(move || f(&d))
     };
     run(Daemon::supervise);
+    run(tray::run);
     if !niri::active() && !portal::active() {
         run(Daemon::watch_hyprland);
     }
