@@ -25,5 +25,10 @@ out="${CARGO_TARGET_DIR:-target}/release"
 install -Dm755 "$out/hindsight" "$bin/hindsight"
 install -Dm755 "$out/hindsight-gui" "$bin/hindsight-gui"
 install -Dm644 assets/hindsight.svg "$icon"
-install -Dm644 assets/dev.hindsight.Hindsight.desktop "$desktop"
+# Die grafische Sitzung hat ~/.local/bin oft nicht im Suchpfad.
+mkdir -p "$(dirname "$desktop")"
+# Sonderzeichen zuerst für Desktop Entry/Exec, dann für den sed-Ersatz schützen.
+gui=$(printf '%s' "$bin/hindsight-gui" | sed 's/[\\`"$]/\\&/g; s/\\/\\\\/g; s/%/%%/g; s/[\\&|]/\\&/g')
+sed "s|^Exec=.*|Exec=\"$gui\"|" assets/dev.hindsight.Hindsight.desktop > "$desktop"
+chmod 644 "$desktop"
 echo "Fertig. Hindsight steht im App-Menü, oder im Terminal: hindsight-gui"
