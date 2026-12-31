@@ -51,28 +51,6 @@ impl Indicator {
                 }
             };
             data.extend_from_slice(&color);
-    // Weiße Schnittmarken wie im App-Symbol. Die Mitte zeigt auch ohne Farbe den Zustand.
-    fn icon(self, size: i32) -> Icon {
-        let mut data = Vec::with_capacity((size * size * 4) as usize);
-        for y in 0..size {
-            for x in 0..size {
-                let x = ((x as f32 + 0.5) * 32.0 / size as f32 - 16.0).abs();
-                let y = (y as f32 + 0.5) * 32.0 / size as f32 - 16.0;
-                let pixel = if (x - 9.0).max(0.0).powi(2) + (y.abs() - 9.0).max(0.0).powi(2) > 49.0 {
-                    [0, 0, 0, 0]
-                } else if (10.0..13.0).contains(&x) && y.abs() < 10.0 {
-                    [255, 242, 245, 255]
-                } else {
-                    match self {
-                        Self::Recording if x * x + y * y <= 56.0 => [255, 255, 82, 82],
-                        Self::Off if (2.0..6.0).contains(&x) && y.abs() < 7.0 => [255, 179, 185, 202],
-                        Self::Starting if y.abs() < 2.0 && (x < 2.0 || (4.0..8.0).contains(&x)) => [255, 96, 182, 255],
-                        Self::Error if x < 2.5 && ((-9.0..3.0).contains(&y) || (5.0..9.0).contains(&y)) => [255, 255, 188, 54],
-                        _ => [255, 38, 38, 50],
-                    }
-                };
-                data.extend_from_slice(&pixel);
-            }
         }
         Icon {
             width: size,
@@ -137,7 +115,6 @@ impl Tray for RecorderTray {
         ICONS[self.indicator as usize]
             .get_or_init(|| [16, 24, 32, 48].map(|size| self.indicator.icon(size)).into())
             .clone()
-        [16, 24, 32, 48].map(|size| self.indicator.icon(size)).into()
     }
 
     fn tool_tip(&self) -> ToolTip {
