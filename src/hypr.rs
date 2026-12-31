@@ -48,7 +48,7 @@ impl Window {
 }
 
 /// "ALT + F8" -> (Modmaske, "F8")
-fn split_key(key: &str) -> Result<(u32, String), String> {
+pub(crate) fn split_key(key: &str) -> Result<(u32, String), String> {
     let mut mask = 0;
     let mut parts: Vec<&str> = key.split('+').map(str::trim).collect();
     let last = parts.pop().unwrap_or_default();
