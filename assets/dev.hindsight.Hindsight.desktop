@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hindsight
+Comment=Spielclips per Tastendruck speichern und zuschneiden
+Exec=hindsight-gui
+Icon=hindsight
+Categories=AudioVideo;Video;Recorder;
+Keywords=Clip;Replay;Aufnahme;Schneiden;
+StartupNotify=true

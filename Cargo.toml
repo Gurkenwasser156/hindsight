@@ -1,0 +1,33 @@
+[package]
+name = "hindsight"
+version = "0.1.0"
+edition = "2024"
+description = "Schlankes Clipping-Programm für Linux: Replay-Puffer, Tonspuren pro Programm, Editor"
+license = "GPL-3.0-only"
+
+[lib]
+name = "hindsight"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hindsight"
+path = "src/bin/hindsight.rs"
+
+[[bin]]
+name = "hindsight-gui"
+path = "src/bin/hindsight-gui/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+libc = "0.2"
+async-channel = "2"
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
