@@ -2,7 +2,7 @@
 //! Der Dienst hält den Replay-Puffer (gpu-screen-recorder) am Laufen und speichert auf Tastendruck.
 use hindsight::config::Config;
 use hindsight::ipc::{self, Reply, Request, Status};
-use hindsight::{hypr, media};
+use hindsight::{hypr, media, niri};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -234,8 +234,12 @@ impl Daemon {
     fn bind_key(&self) {
         let key = self.state.lock().unwrap().cfg.key.clone();
         let exe = std::env::current_exe().unwrap_or_else(|_| "hindsight".into());
-        let cmd = format!("'{}' save", exe.display().to_string().replace('\'', r"'\''"));
-        let r = hypr::bind(&key, &cmd);
+        let r = if niri::active() {
+            niri::bind(&key, &exe)
+        } else {
+            let cmd = format!("'{}' save", exe.display().to_string().replace('\'', r"'\''"));
+            hypr::bind(&key, &cmd)
+        };
         if let Err(e) = &r {
             eprintln!("Taste: {e}");
         }
@@ -274,7 +278,11 @@ impl Daemon {
 
     fn save(&self, seconds: Option<u32>) -> Reply {
         // Das Fenster zählt, das beim Tastendruck vorne war.
-        let win = hypr::active_window();
+        let win = if niri::active() {
+            niri::active_window()
+        } else {
+            hypr::active_window()
+        };
         let _one = self.saving.lock().unwrap();
         let (cfg, running) = {
             let st = self.state.lock().unwrap();
@@ -338,7 +346,11 @@ impl Daemon {
     }
 
     fn quit(&self) -> ! {
-        hypr::unbind();
+        if niri::active() {
+            niri::unbind();
+        } else {
+            hypr::unbind();
+        }
         let mut st = self.state.lock().unwrap();
         st.wanted = false;
         Self::stop_recorder(&st);
@@ -480,7 +492,9 @@ fn daemon() -> Result<(), String> {
         std::thread::spawn(move || f(&d))
     };
     run(Daemon::supervise);
-    run(Daemon::watch_hyprland);
+    if !niri::active() {
+        run(Daemon::watch_hyprland);
+    }
     let sd = d.clone();
     std::thread::spawn(move || {
         let mut sig = 0;
