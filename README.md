@@ -15,6 +15,19 @@ Schlankes Clipping-Programm für Linux. Im Hintergrund läuft ein Replay-Puffer;
 
 Benötigt: `gpu-screen-recorder` (ab 6.2, wegen `-ipc`), `ffmpeg`, `mpv` (libmpv), `gtk4`, `libadwaita`, zum Bauen `rust`.
 
+## Tray
+
+Der Hintergrunddienst zeigt auf Desktops mit StatusNotifierItem-Unterstützung ein Symbol an. Das Fenster kann geschlossen werden, während der Puffer weiterläuft. Ohne Tray funktioniert die Aufnahme ebenfalls.
+
+| Symbol | Zustand |
+|---|---|
+| Roter Kreis | Aufnahme läuft |
+| Graue Pause | Puffer ausgeschaltet |
+| Blaue Punkte | Aufnahme startet |
+| Gelbes Ausrufezeichen | Aufnahmefehler |
+
+Ein Klick öffnet Hindsight. Das Kontextmenü zeigt die gepufferte Zeit und bietet Aktionen zum Speichern eines Clips, Ein- und Ausschalten des Puffers sowie Beenden des Dienstes. Bei ausgeschaltetem Puffer bleibt das Symbol sichtbar. Beim Beenden des Dienstes verschwindet es.
+
 ## Aufbau
 
 | Teil | Aufgabe |
