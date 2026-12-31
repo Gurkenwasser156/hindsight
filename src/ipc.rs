@@ -14,6 +14,7 @@ pub enum Request {
     Status,
     /// Konfiguration neu einlesen.
     Reload,
+    ConfigureShortcut,
     Start,
     Stop,
     Quit,
