@@ -23,11 +23,27 @@
 ## Arch Linux
 
 Lade unter [**Releases**](../../releases) das Paket und die Prüfsummen derselben Version herunter.
+## Tray
+
+Der Hintergrunddienst zeigt auf Desktops mit StatusNotifierItem-Unterstützung ein Symbol an. Das Fenster kann geschlossen werden, während der Puffer weiterläuft. Ohne Tray funktioniert die Aufnahme ebenfalls.
+
+| Symbol | Zustand |
+|---|---|
+| Roter Kreis | Aufnahme läuft |
+| Graue Pause | Puffer ausgeschaltet |
+| Blaue Punkte | Aufnahme startet |
+| Gelbes Ausrufezeichen | Aufnahmefehler |
+
+Ein Klick öffnet Hindsight. Das Kontextmenü zeigt die gepufferte Zeit und bietet Aktionen zum Speichern eines Clips, Ein- und Ausschalten des Puffers sowie Beenden des Dienstes. Bei ausgeschaltetem Puffer bleibt das Symbol sichtbar. Beim Beenden des Dienstes verschwindet es.
+
+## Aufbau
 
 | Datei | Verwendung |
 |---|---|
 | `hindsight-<Version>-<Revision>-x86_64.pkg.tar.zst` | Installationspaket für Pacman |
 | `SHA256SUMS.txt` | SHA-256-Prüfsumme für das Paket |
+| `hindsight daemon` | Kleiner Dienst ohne GUI-Bibliotheken. Hält `gpu-screen-recorder` am Laufen, verwaltet die Clip-Taste unter Hyprland, Niri, KDE Plasma und GNOME, benennt und sortiert Clips. |
+| `hindsight-gui` | GTK4-Oberfläche. Läuft nur, solange das Fenster offen ist. |
 
 Öffne ein Terminal im Downloadordner. Ersetze den Dateinamen im Beispiel durch die heruntergeladene Version.
 
@@ -35,6 +51,23 @@ Lade unter [**Releases**](../../releases) das Paket und die Prüfsummen derselbe
 sha256sum --check SHA256SUMS.txt
 sudo pacman -U ./hindsight-0.1.0-1-x86_64.pkg.tar.zst
 ```
+## Clip-Taste
+
+**Hyprland** meldet die Taste zur Laufzeit an. Die Hyprland-Konfiguration bleibt unberührt.
+
+**Niri** benötigt eine Version mit optionalen Includes (getestet mit 26.04). Einmalig diese Zeile ganz oben in `~/.config/niri/config.kdl` einfügen und den Hindsight-Dienst starten oder neu starten. Bei abweichendem Pfad muss der Dienst `NIRI_CONFIG` kennen.
+
+```kdl
+include optional=true "hindsight-clip.kdl"
+```
+
+Eine freie Taste in Hindsight auswählen. Nach dem Schließen der Einstellungen aktualisiert der Dienst die separate Datei neben der Niri-Konfiguration. Niri lädt sie automatisch. Beim regulären Beenden des Dienstes wird die Datei entfernt. Die Hauptdatei bearbeitet Hindsight selbst nie. Zum Deaktivieren die Include-Zeile entfernen.
+
+**KDE Plasma und GNOME** verwenden das [Global-Shortcuts-Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). Dafür muss der Desktop das Portal bereitstellen (KDE mit `xdg-desktop-portal-kde` bzw. [GNOME ab 48](https://release.gnome.org/48/developers/index.html) mit `xdg-desktop-portal-gnome`). Beim ersten Start des Dienstes die Clip-Taste im Systemdialog bestätigen. Hindsight schlägt die konfigurierte Taste vor. Der Desktop verwaltet die tatsächliche Belegung.
+
+Bei laufendem Dienst öffnet **Einstellungen → Allgemein → Clip-Taste** den Systemdialog, sofern das Portal diese Funktion unterstützt. Sonst die Belegung in den Systemeinstellungen ändern. Die Taste funktioniert auch bei geschlossenem Hindsight-Fenster. Clips landen unter KDE und GNOME im Unterordner `Desktop`, da Hindsight dort keine Fenstertitel abfragt.
+
+**Andere Desktops** können eine eigene Tastenkombination für `hindsight save` verwenden. `hindsight save 30` speichert nur die letzten 30 Sekunden.
 
 Pacman installiert die Abhängigkeiten aus den eingerichteten Paketquellen. Für Updates installierst du das neue Paket mit demselben Befehl. Mit `sudo pacman -R hindsight` entfernst du das Paket.
 

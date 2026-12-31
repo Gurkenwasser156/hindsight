@@ -541,6 +541,7 @@ fn daemon() -> Result<(), String> {
     };
     run(Daemon::supervise);
     run(tray::run);
+    run(Daemon::watch_hyprland);
     if !niri::active() && !portal::active() {
         run(Daemon::watch_hyprland);
     }
