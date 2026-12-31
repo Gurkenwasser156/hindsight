@@ -1,0 +1,35 @@
+# Build the checked-out revision with makepkg from this directory.
+pkgname=hindsight
+pkgver=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' "$startdir/../../Cargo.toml")
+pkgrel=1
+pkgdesc='GPU replay buffer and clip editor with per-application audio tracks'
+arch=('x86_64')
+url='https://github.com/ydavinci/hindsight'
+license=('GPL-3.0-only')
+depends=('gpu-screen-recorder>=6.2' 'ffmpeg' 'mpv' 'libglvnd' 'gtk4' 'libadwaita'
+         'glib2' 'cairo' 'pango' 'glibc' 'libgcc' 'libnotify')
+makedepends=('rust')
+checkdepends=('desktop-file-utils' 'xorg-server-xvfb' 'xorg-xauth')
+optdepends=('xdg-desktop-portal-gnome: global shortcuts on GNOME'
+            'xdg-desktop-portal-kde: global shortcuts on Plasma')
+options=('!debug' '!lto')
+
+build() {
+    cd "$startdir/../.."
+    cargo build --locked --release --target-dir "$srcdir/target"
+}
+
+check() {
+    cd "$startdir/../.."
+    desktop-file-validate assets/dev.hindsight.Hindsight.desktop
+    GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a cargo test --locked --release --target-dir "$srcdir/target"
+}
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 "$srcdir/target/release/hindsight" "$pkgdir/usr/bin/hindsight"
+    install -Dm755 "$srcdir/target/release/hindsight-gui" "$pkgdir/usr/bin/hindsight-gui"
+    install -Dm644 assets/hindsight.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hindsight.svg"
+    install -Dm644 assets/dev.hindsight.Hindsight.desktop "$pkgdir/usr/share/applications/dev.hindsight.Hindsight.desktop"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/hindsight/LICENSE"
+}

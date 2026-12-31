@@ -25,28 +25,32 @@ impl Indicator {
         }
     }
 
-    // Weiße Schnittmarken wie im App-Symbol. Die Mitte zeigt auch ohne Farbe den Zustand.
+    // Dasselbe SVG wie im Startmenü. Die Plakette unten rechts bleibt auch bei 16 px sichtbar.
     fn icon(self, size: i32) -> Icon {
+        use resvg::{tiny_skia, usvg};
+        let logo = usvg::Tree::from_data(include_bytes!("../../../assets/hindsight.svg"), &usvg::Options::default()).unwrap();
+        let mut pixels = tiny_skia::Pixmap::new(size as u32, size as u32).unwrap();
+        let scale = size as f32 / logo.size().width();
+        resvg::render(&logo, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
         let mut data = Vec::with_capacity((size * size * 4) as usize);
-        for y in 0..size {
-            for x in 0..size {
-                let x = ((x as f32 + 0.5) * 32.0 / size as f32 - 16.0).abs();
-                let y = (y as f32 + 0.5) * 32.0 / size as f32 - 16.0;
-                let pixel = if (x - 9.0).max(0.0).powi(2) + (y.abs() - 9.0).max(0.0).powi(2) > 49.0 {
-                    [0, 0, 0, 0]
-                } else if (10.0..13.0).contains(&x) && y.abs() < 10.0 {
-                    [255, 242, 245, 255]
-                } else {
-                    match self {
-                        Self::Recording if x * x + y * y <= 56.0 => [255, 255, 82, 82],
-                        Self::Off if (2.0..6.0).contains(&x) && y.abs() < 7.0 => [255, 179, 185, 202],
-                        Self::Starting if y.abs() < 2.0 && (x < 2.0 || (4.0..8.0).contains(&x)) => [255, 96, 182, 255],
-                        Self::Error if x < 2.5 && ((-9.0..3.0).contains(&y) || (5.0..9.0).contains(&y)) => [255, 255, 188, 54],
-                        _ => [255, 38, 38, 50],
-                    }
-                };
-                data.extend_from_slice(&pixel);
-            }
+        for (i, pixel) in pixels.pixels().iter().enumerate() {
+            let x = (i as i32 % size) as f32;
+            let y = (i as i32 / size) as f32;
+            let x = (x + 0.5) * 32.0 / size as f32 - 24.0;
+            let y = (y + 0.5) * 32.0 / size as f32 - 24.0;
+            let p = pixel.demultiply();
+            let color = if x * x + y * y > 64.0 {
+                [p.alpha(), p.red(), p.green(), p.blue()]
+            } else {
+                match self {
+                    Self::Recording if x * x + y * y <= 32.0 => [255, 255, 65, 65],
+                    Self::Off if (1.0..4.0).contains(&x.abs()) && y.abs() <= 4.0 => [255, 215, 218, 228],
+                    Self::Starting if y.abs() < 2.0 && (x.abs() < 2.0 || x.abs() >= 4.0) => [255, 96, 182, 255],
+                    Self::Error if x.abs() < 2.0 && ((-6.0..2.0).contains(&y) || (3.0..6.0).contains(&y)) => [255, 255, 188, 54],
+                    _ => [255, 23, 18, 38],
+                }
+            };
+            data.extend_from_slice(&color);
         }
         Icon {
             width: size,
@@ -107,7 +111,10 @@ impl Tray for RecorderTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        [16, 24, 32, 48].map(|size| self.indicator.icon(size)).into()
+        static ICONS: [std::sync::OnceLock<Vec<Icon>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+        ICONS[self.indicator as usize]
+            .get_or_init(|| [16, 24, 32, 48].map(|size| self.indicator.icon(size)).into())
+            .clone()
     }
 
     fn tool_tip(&self) -> ToolTip {

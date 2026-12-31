@@ -1,0 +1,75 @@
+name: Arch Linux release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust gpu-screen-recorder ffmpeg mpv \
+            gtk4 libadwaita libnotify desktop-file-utils xorg-server-xvfb xorg-xauth ttf-dejavu
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test as an unprivileged user
+        run: |
+          useradd --create-home builder
+          mkdir -p /home/builder/hindsight
+          cp -r Cargo.toml Cargo.lock LICENSE assets src tests packaging /home/builder/hindsight/
+          chown -R builder:builder /home/builder/hindsight
+          mkdir dist
+          cd /home/builder/hindsight/packaging/arch
+          package=$(runuser -u builder -- makepkg --packagelist)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' ../../Cargo.toml)
+            [[ "$GITHUB_REF_NAME" == "v$version" && -n "$version" ]] || {
+              echo "::error::Release tag must match Cargo.toml (v$version)"
+              exit 1
+            }
+          fi
+          runuser -u builder -- makepkg --noconfirm --clean
+          pacman -Qip "$package"
+          pacman -U --noconfirm "$package"
+          /usr/bin/hindsight --help
+          cp "$package" "$GITHUB_WORKSPACE/dist/"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum *.pkg.tar.zst > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hindsight-arch-x86_64
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hindsight-arch-x86_64
+          path: dist
+      - name: Publish package and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "Hindsight $GITHUB_REF_NAME" \
+            *.pkg.tar.zst SHA256SUMS.txt
