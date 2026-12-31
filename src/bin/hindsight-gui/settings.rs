@@ -1,4 +1,4 @@
-//! Einstellungen. Übernommen wird beim Schließen, damit der Puffer höchstens einmal neu startet.
+//! Einstellungen. Sofort speichern, den laufenden Puffer erst beim Schließen aktualisieren.
 use crate::library::Library;
 use crate::{background, service};
 use adw::prelude::*;
@@ -36,7 +36,112 @@ const SOURCES: [(&str, Source); 4] = [
     ("Alles zusammen", Source::Mix),
 ];
 
-type Shared = Rc<RefCell<Config>>;
+type Shared = Rc<Settings>;
+
+struct Settings {
+    current: RefCell<Config>,
+    saved: RefCell<Config>,
+    persist: Box<dyn Fn(&Config) -> Result<(), String>>,
+}
+
+impl Settings {
+    fn new(config: Config, persist: impl Fn(&Config) -> Result<(), String> + 'static) -> Self {
+        Self {
+            current: RefCell::new(config.clone()),
+            saved: RefCell::new(config),
+            persist: Box::new(persist),
+        }
+    }
+
+    fn borrow(&self) -> std::cell::Ref<'_, Config> {
+        self.current.borrow()
+    }
+
+    fn borrow_mut(&self) -> Edit<'_> {
+        Edit {
+            settings: self,
+            config: self.current.borrow_mut(),
+        }
+    }
+
+    fn save(&self, config: &Config) -> Result<(), String> {
+        if *self.saved.borrow() != *config {
+            (self.persist)(config)?;
+            self.saved.replace(config.clone());
+        }
+        Ok(())
+    }
+}
+
+// Ein zusammenhängender Bearbeitungsschritt (z. B. ein Qualitätsprofil)
+// soll nur einmal und mit allen geänderten Feldern gespeichert werden.
+struct Edit<'a> {
+    settings: &'a Settings,
+    config: std::cell::RefMut<'a, Config>,
+}
+
+impl std::ops::Deref for Edit<'_> {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.config
+    }
+}
+
+impl std::ops::DerefMut for Edit<'_> {
+    fn deref_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+}
+
+impl Drop for Edit<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            // Der Dialog zeigt Schreibfehler an. Beim Schließen erneut versuchen.
+            let _ = self.settings.save(&self.config);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new(Config::default(), |_| Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod autosave_tests {
+    use super::*;
+
+    #[test]
+    fn saves_complete_edits_immediately_and_retries_failed_writes() {
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let log = writes.clone();
+        let initial = Config::default();
+        let cfg = Settings::new(initial.clone(), move |config| {
+            log.borrow_mut().push(config.clone());
+            if log.borrow().len() == 2 {
+                Err("Schreibfehler".into())
+            } else {
+                Ok(())
+            }
+        });
+        cfg.borrow_mut().fps = initial.fps;
+        assert!(writes.borrow().is_empty());
+        {
+            let mut edit = cfg.borrow_mut();
+            edit.fps = 120;
+            edit.buffer_seconds = 42;
+        }
+        assert_eq!(&*writes.borrow(), &[cfg.borrow().clone()]);
+        cfg.borrow_mut().tracks.pop();
+        assert_ne!(*cfg.saved.borrow(), *cfg.borrow());
+        cfg.save(&cfg.borrow()).unwrap();
+        assert_eq!(*cfg.saved.borrow(), *cfg.borrow());
+        assert_eq!(writes.borrow().len(), 3);
+    }
+}
 
 fn gsr_list(arg: &str) -> Vec<String> {
     let out = Command::new("gpu-screen-recorder")
@@ -71,23 +176,30 @@ pub fn show(lib: &Rc<Library>) {
         Ok(c) => c,
         Err(e) => return lib.toast(&e),
     };
-    let cfg: Shared = Rc::new(RefCell::new(old.clone()));
     let dialog = adw::PreferencesDialog::builder()
         .title("Einstellungen")
         .content_width(660)
         .content_height(720)
         .build();
+    let weak_dialog = dialog.downgrade();
+    let cfg = Rc::new(Settings::new(old.clone(), move |config| {
+        config.save().inspect_err(|e| {
+            if let Some(dialog) = weak_dialog.upgrade() {
+                dialog.add_toast(adw::Toast::new(&format!("Nicht gespeichert: {e}")));
+            }
+        })
+    }));
     dialog.add(&video_page(&cfg));
     dialog.add(&audio_page(&cfg));
     dialog.add(&general_page(&cfg, lib, &dialog));
     let lib2 = lib.clone();
     dialog.connect_closed(move |_| {
         let new = cfg.borrow().clone();
-        if new == old {
-            return;
+        if let Err(e) = cfg.save(&new) {
+            lib2.toast(&format!("Nicht gespeichert: {e}"));
         }
-        if let Err(e) = new.save() {
-            return lib2.toast(&format!("Nicht gespeichert: {e}"));
+        if *cfg.saved.borrow() == old {
+            return;
         }
         let lib = lib2.clone();
         background(
@@ -251,25 +363,54 @@ fn audio_page(cfg: &Shared) -> adw::PreferencesPage {
         .title("Tonspuren")
         .icon_name("audio-volume-high-symbolic")
         .build();
-    let holder: Rc<RefCell<Option<adw::PreferencesGroup>>> = Rc::default();
-    rebuild_tracks(&page, cfg, &holder, None);
+    rebuild_tracks(&page, cfg, None);
     page
 }
 
+enum TrackAction {
+    Add(Track),
+    Remove(usize),
+    MoveToFront(usize),
+}
+
 /// Baut die Spurliste neu auf. `open` ist die Spur, die aufgeklappt sein soll.
-fn rebuild_tracks(page: &adw::PreferencesPage, cfg: &Shared, holder: &Rc<RefCell<Option<adw::PreferencesGroup>>>, open: Option<usize>) {
+fn rebuild_tracks(page: &adw::PreferencesPage, cfg: &Shared, open: Option<usize>) {
     let group = adw::PreferencesGroup::builder()
         .title("Spuren im Clip")
         .description("Jede Spur lässt sich im Editor einzeln regeln. Die erste Spur hört man in normalen Playern.")
         .build();
-    let redo: Rc<dyn Fn(Option<usize>)> = {
-        let (page, cfg, holder) = (page.downgrade(), cfg.clone(), Rc::downgrade(holder));
-        Rc::new(move |open| {
+    let redo: Rc<dyn Fn(TrackAction)> = {
+        let (page, cfg, group) = (page.downgrade(), cfg.clone(), group.downgrade());
+        // Nach einer Änderung sind die Zeilenindizes dieser Gruppe veraltet.
+        let pending = Cell::new(false);
+        Rc::new(move |action| {
+            if pending.replace(true) {
+                return;
+            }
+            let open = {
+                let tracks = &mut cfg.borrow_mut().tracks;
+                match action {
+                    TrackAction::Add(track) => {
+                        tracks.push(track);
+                        Some(tracks.len() - 1)
+                    }
+                    TrackAction::Remove(i) => {
+                        tracks.remove(i);
+                        None
+                    }
+                    TrackAction::MoveToFront(i) => {
+                        let track = tracks.remove(i);
+                        tracks.insert(0, track);
+                        None
+                    }
+                }
+            };
             // Erst nach dem laufenden Signal umbauen.
-            let (page, cfg, holder) = (page.clone(), cfg.clone(), holder.clone());
+            let (page, cfg, group) = (page.clone(), cfg.clone(), group.clone());
             glib::idle_add_local_once(move || {
-                if let (Some(p), Some(h)) = (page.upgrade(), holder.upgrade()) {
-                    rebuild_tracks(&p, &cfg, &h, open);
+                if let (Some(page), Some(group)) = (page.upgrade(), group.upgrade()) {
+                    page.remove(&group);
+                    rebuild_tracks(&page, &cfg, open);
                 }
             });
         })
@@ -285,8 +426,6 @@ fn rebuild_tracks(page: &adw::PreferencesPage, cfg: &Shared, holder: &Rc<RefCell
     group.set_header_suffix(Some(&add));
     pop.connect_show(glib::clone!(
         #[strong]
-        cfg,
-        #[strong]
         redo,
         move |pop| {
             let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -298,7 +437,7 @@ fn rebuild_tracks(page: &adw::PreferencesPage, cfg: &Shared, holder: &Rc<RefCell
                     .build(),
             );
             pop.set_child(Some(&list));
-            let (cfg, redo, pop) = (cfg.clone(), redo.clone(), pop.clone());
+            let (redo, pop) = (redo.clone(), pop.clone());
             background(
                 || gsr_list("--list-application-audio"),
                 move |apps| {
@@ -307,15 +446,12 @@ fn rebuild_tracks(page: &adw::PreferencesPage, cfg: &Shared, holder: &Rc<RefCell
                         let b = gtk::Button::builder().label(&label).css_classes(["flat"]).build();
                         b.connect_clicked(glib::clone!(
                             #[strong]
-                            cfg,
-                            #[strong]
                             redo,
                             #[weak]
                             pop,
                             move |_| {
                                 pop.popdown();
-                                cfg.borrow_mut().tracks.push(track.clone());
-                                redo(Some(cfg.borrow().tracks.len() - 1));
+                                redo(TrackAction::Add(track.clone()));
                             }
                         ));
                         list.append(&b);
@@ -328,9 +464,6 @@ fn rebuild_tracks(page: &adw::PreferencesPage, cfg: &Shared, holder: &Rc<RefCell
     for (i, t) in cfg.borrow().tracks.iter().enumerate() {
         group.add(&track_row(cfg, i, t, &redo, open == Some(i)));
     }
-    if let Some(old) = holder.replace(Some(group.clone())) {
-        page.remove(&old);
-    }
     page.add(&group);
 }
 
@@ -342,7 +475,7 @@ fn describe(t: &Track) -> String {
     }
 }
 
-fn track_row(cfg: &Shared, i: usize, t: &Track, redo: &Rc<dyn Fn(Option<usize>)>, open: bool) -> adw::ExpanderRow {
+fn track_row(cfg: &Shared, i: usize, t: &Track, redo: &Rc<dyn Fn(TrackAction)>, open: bool) -> adw::ExpanderRow {
     let row = adw::ExpanderRow::builder()
         .title(glib::markup_escape_text(&t.name))
         .subtitle(glib::markup_escape_text(&describe(t)))
@@ -361,30 +494,10 @@ fn track_row(cfg: &Shared, i: usize, t: &Track, redo: &Rc<dyn Fn(Option<usize>)>
     };
     let up = button("go-top-symbolic", "An die erste Stelle", i > 0);
     let del = button("user-trash-symbolic", "Spur entfernen", true);
-    up.connect_clicked(glib::clone!(
-        #[strong]
-        cfg,
-        #[strong]
-        redo,
-        move |_| {
-            {
-                let mut c = cfg.borrow_mut();
-                let t = c.tracks.remove(i);
-                c.tracks.insert(0, t);
-            }
-            redo(None);
-        }
-    ));
-    del.connect_clicked(glib::clone!(
-        #[strong]
-        cfg,
-        #[strong]
-        redo,
-        move |_| {
-            cfg.borrow_mut().tracks.remove(i);
-            redo(None);
-        }
-    ));
+    let move_track = redo.clone();
+    up.connect_clicked(move |_| move_track(TrackAction::MoveToFront(i)));
+    let remove_track = redo.clone();
+    del.connect_clicked(move |_| remove_track(TrackAction::Remove(i)));
 
     let name = adw::EntryRow::builder().title("Name").text(&t.name).build();
     let source = combo(
@@ -495,7 +608,35 @@ fn general_page(cfg: &Shared, lib: &Rc<Library>, dialog: &adw::PreferencesDialog
     let c = cfg.borrow().clone();
 
     let clip = adw::PreferencesGroup::builder().title("Clippen").build();
-    clip.add(&key_row(cfg));
+    if hindsight::portal::active() {
+        let row = adw::ActionRow::builder()
+            .title("Clip-Taste")
+            .subtitle("Globales Tastenkürzel im Desktop einrichten")
+            .activatable(true)
+            .build();
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row.connect_activated(glib::clone!(
+            #[weak]
+            dialog,
+            move |_| {
+                let dialog = dialog.clone();
+                background(
+                    || ipc::send(&Request::ConfigureShortcut),
+                    move |reply| {
+                        let message = match reply {
+                            Some(r) if r.ok => return,
+                            Some(r) => r.message,
+                            None => "Bitte zuerst den Puffer einschalten".into(),
+                        };
+                        dialog.add_toast(adw::Toast::new(&message));
+                    },
+                );
+            }
+        ));
+        clip.add(&row);
+    } else {
+        clip.add(&key_row(cfg));
+    }
     let k = cfg.clone();
     clip.add(&switch(
         "Meldung nach dem Speichern",
@@ -677,4 +818,46 @@ fn key_row(cfg: &Shared) -> adw::ActionRow {
     ));
     button.add_controller(keys);
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delete_buttons(widget: &gtk::Widget, buttons: &mut Vec<gtk::Button>) {
+        if let Some(b) = widget.downcast_ref::<gtk::Button>() {
+            if b.icon_name().as_deref() == Some("user-trash-symbolic") {
+                buttons.push(b.clone());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(w) = child {
+            delete_buttons(&w, buttons);
+            child = w.next_sibling();
+        }
+    }
+
+    #[test]
+    fn remove_audio_tracks() {
+        if adw::init().is_err() {
+            eprintln!("Kein Display verfügbar, GTK-Test übersprungen");
+            return;
+        }
+        let cfg = Shared::default();
+        let page = audio_page(&cfg);
+        let mut remaining = cfg.borrow().tracks.len();
+        while remaining > 0 {
+            let mut buttons = vec![];
+            delete_buttons(page.upcast_ref(), &mut buttons);
+            assert_eq!(buttons.len(), remaining);
+            buttons.last().unwrap().emit_clicked();
+            buttons.last().unwrap().emit_clicked(); // Doppelklick vor dem Neuaufbau
+            remaining -= 1;
+            assert_eq!(cfg.borrow().tracks.len(), remaining);
+            while glib::MainContext::default().iteration(false) {}
+        }
+        let mut buttons = vec![];
+        delete_buttons(page.upcast_ref(), &mut buttons);
+        assert!(buttons.is_empty());
+    }
 }

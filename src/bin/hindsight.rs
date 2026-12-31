@@ -5,7 +5,7 @@ mod tray;
 
 use hindsight::config::Config;
 use hindsight::ipc::{self, Reply, Request, Status};
-use hindsight::{hypr, media};
+use hindsight::{hypr, media, niri, portal};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -39,6 +39,7 @@ struct Daemon {
     wake: Condvar,
     /// Es wird immer nur ein Clip zugleich gespeichert.
     saving: Mutex<()>,
+    configure: async_channel::Sender<portal::Configure>,
 }
 
 fn gsr_socket() -> PathBuf {
@@ -226,7 +227,9 @@ impl Daemon {
         }
         self.wake.notify_all();
         drop(st);
-        self.bind_key();
+        if !portal::active() {
+            self.bind_key();
+        }
         Reply {
             ok: true,
             message: "Einstellungen übernommen".into(),
@@ -237,8 +240,12 @@ impl Daemon {
     fn bind_key(&self) {
         let key = self.state.lock().unwrap().cfg.key.clone();
         let exe = std::env::current_exe().unwrap_or_else(|_| "hindsight".into());
-        let cmd = format!("'{}' save", exe.display().to_string().replace('\'', r"'\''"));
-        let r = hypr::bind(&key, &cmd);
+        let r = if niri::active() {
+            niri::bind(&key, &exe)
+        } else {
+            let cmd = format!("'{}' save", exe.display().to_string().replace('\'', r"'\''"));
+            hypr::bind(&key, &cmd)
+        };
         if let Err(e) = &r {
             eprintln!("Taste: {e}");
         }
@@ -272,7 +279,13 @@ impl Daemon {
 
     fn save(&self, seconds: Option<u32>) -> Reply {
         // Das Fenster zählt, das beim Tastendruck vorne war.
-        let win = hypr::active_window();
+        let win = if niri::active() {
+            niri::active_window()
+        } else if portal::active() {
+            hypr::Window::default()
+        } else {
+            hypr::active_window()
+        };
         let _one = self.saving.lock().unwrap();
         let (cfg, running) = {
             let st = self.state.lock().unwrap();
@@ -336,7 +349,11 @@ impl Daemon {
     }
 
     fn quit(&self) -> ! {
-        hypr::unbind();
+        if niri::active() {
+            niri::unbind();
+        } else if !portal::active() {
+            hypr::unbind();
+        }
         let mut st = self.state.lock().unwrap();
         st.wanted = false;
         Self::stop_recorder(&st);
@@ -368,6 +385,22 @@ impl Daemon {
                 ..Reply::default()
             },
             Ok(Request::Reload) => self.reload(),
+            Ok(Request::ConfigureShortcut) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let result = self
+                    .configure
+                    .try_send(tx)
+                    .map_err(|_| "Desktop-Portal nicht verfügbar".to_string())
+                    .and_then(|_| {
+                        rx.recv_timeout(Duration::from_secs(5))
+                            .unwrap_or_else(|_| Err("Bitte den offenen Desktop-Dialog prüfen".into()))
+                    });
+                Reply {
+                    ok: result.is_ok(),
+                    message: result.err().unwrap_or_default(),
+                    ..Default::default()
+                }
+            }
             Ok(Request::Start) => self.set_wanted(true),
             Ok(Request::Stop) => self.set_wanted(false),
             Ok(Request::Quit) => {
@@ -477,12 +510,31 @@ fn daemon() -> Result<(), String> {
         error: None,
         key_error: None,
     };
+    let (configure, requests) = async_channel::bounded(1);
     let d = Arc::new(Daemon {
         state: Mutex::new(state),
         wake: Condvar::new(),
         saving: Mutex::new(()),
+        configure,
     });
-    d.bind_key();
+    if portal::active() {
+        let d = d.clone();
+        let key = d.state.lock().unwrap().cfg.key.clone();
+        std::thread::spawn(move || {
+            portal::run(
+                &key,
+                requests,
+                |error| d.state.lock().unwrap().key_error = error,
+                || {
+                    let d = d.clone();
+                    std::thread::spawn(move || d.save(None));
+                },
+            );
+        });
+    } else {
+        drop(requests);
+        d.bind_key();
+    }
     let run = |f: fn(&Daemon)| {
         let d = d.clone();
         std::thread::spawn(move || f(&d))
@@ -490,6 +542,9 @@ fn daemon() -> Result<(), String> {
     run(Daemon::supervise);
     run(tray::run);
     run(Daemon::watch_hyprland);
+    if !niri::active() && !portal::active() {
+        run(Daemon::watch_hyprland);
+    }
     let sd = d.clone();
     std::thread::spawn(move || {
         let mut sig = 0;

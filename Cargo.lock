@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "ashpd"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
+dependencies = [
+ "bitflags",
+ "futures-util",
+ "getrandom",
+ "serde",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -509,13 +523,16 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "hindsight"
 version = "0.1.0"
 dependencies = [
+ "ashpd",
  "async-channel",
+ "futures-util",
  "gtk4",
  "ksni",
  "libadwaita",
  "libc",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
 ]
 

@@ -3,6 +3,8 @@ pub mod config;
 pub mod hypr;
 pub mod ipc;
 pub mod media;
+pub mod niri;
+pub mod portal;
 
 use std::path::PathBuf;
 

@@ -26,6 +26,9 @@ async-channel = "2"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
 ksni = { version = "0.4", features = ["blocking"] }
+ashpd = { version = "0.14.3", features = ["global_shortcuts"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+futures-util = "0.3"
 
 [profile.release]
 opt-level = 3
