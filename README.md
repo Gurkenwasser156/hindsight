@@ -29,3 +29,7 @@ Die Taste wird zur Laufzeit angemeldet; die Hyprland-Config bleibt unberührt. A
 ## Tests
 
     cargo test              # schneidet echte Dateien mit ffmpeg und misst nach
+
+## Lizenz
+
+[GPL-3.0](LICENSE). Wer eine veränderte Version weitergibt, muss deren Quellcode unter derselben Lizenz offenlegen.
