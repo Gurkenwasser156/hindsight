@@ -1,4 +1,4 @@
-//! Einstellungen. Übernommen wird beim Schließen, damit der Puffer höchstens einmal neu startet.
+//! Einstellungen. Sofort speichern, den laufenden Puffer erst beim Schließen aktualisieren.
 use crate::library::Library;
 use crate::{background, service};
 use adw::prelude::*;
@@ -36,7 +36,112 @@ const SOURCES: [(&str, Source); 4] = [
     ("Alles zusammen", Source::Mix),
 ];
 
-type Shared = Rc<RefCell<Config>>;
+type Shared = Rc<Settings>;
+
+struct Settings {
+    current: RefCell<Config>,
+    saved: RefCell<Config>,
+    persist: Box<dyn Fn(&Config) -> Result<(), String>>,
+}
+
+impl Settings {
+    fn new(config: Config, persist: impl Fn(&Config) -> Result<(), String> + 'static) -> Self {
+        Self {
+            current: RefCell::new(config.clone()),
+            saved: RefCell::new(config),
+            persist: Box::new(persist),
+        }
+    }
+
+    fn borrow(&self) -> std::cell::Ref<'_, Config> {
+        self.current.borrow()
+    }
+
+    fn borrow_mut(&self) -> Edit<'_> {
+        Edit {
+            settings: self,
+            config: self.current.borrow_mut(),
+        }
+    }
+
+    fn save(&self, config: &Config) -> Result<(), String> {
+        if *self.saved.borrow() != *config {
+            (self.persist)(config)?;
+            self.saved.replace(config.clone());
+        }
+        Ok(())
+    }
+}
+
+// Ein zusammenhängender Bearbeitungsschritt (z. B. ein Qualitätsprofil)
+// soll nur einmal und mit allen geänderten Feldern gespeichert werden.
+struct Edit<'a> {
+    settings: &'a Settings,
+    config: std::cell::RefMut<'a, Config>,
+}
+
+impl std::ops::Deref for Edit<'_> {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.config
+    }
+}
+
+impl std::ops::DerefMut for Edit<'_> {
+    fn deref_mut(&mut self) -> &mut Config {
+        &mut self.config
+    }
+}
+
+impl Drop for Edit<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            // Der Dialog zeigt Schreibfehler an. Beim Schließen erneut versuchen.
+            let _ = self.settings.save(&self.config);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new(Config::default(), |_| Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod autosave_tests {
+    use super::*;
+
+    #[test]
+    fn saves_complete_edits_immediately_and_retries_failed_writes() {
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let log = writes.clone();
+        let initial = Config::default();
+        let cfg = Settings::new(initial.clone(), move |config| {
+            log.borrow_mut().push(config.clone());
+            if log.borrow().len() == 2 {
+                Err("Schreibfehler".into())
+            } else {
+                Ok(())
+            }
+        });
+        cfg.borrow_mut().fps = initial.fps;
+        assert!(writes.borrow().is_empty());
+        {
+            let mut edit = cfg.borrow_mut();
+            edit.fps = 120;
+            edit.buffer_seconds = 42;
+        }
+        assert_eq!(&*writes.borrow(), &[cfg.borrow().clone()]);
+        cfg.borrow_mut().tracks.pop();
+        assert_ne!(*cfg.saved.borrow(), *cfg.borrow());
+        cfg.save(&cfg.borrow()).unwrap();
+        assert_eq!(*cfg.saved.borrow(), *cfg.borrow());
+        assert_eq!(writes.borrow().len(), 3);
+    }
+}
 
 fn gsr_list(arg: &str) -> Vec<String> {
     let out = Command::new("gpu-screen-recorder")
@@ -71,23 +176,30 @@ pub fn show(lib: &Rc<Library>) {
         Ok(c) => c,
         Err(e) => return lib.toast(&e),
     };
-    let cfg: Shared = Rc::new(RefCell::new(old.clone()));
     let dialog = adw::PreferencesDialog::builder()
         .title("Einstellungen")
         .content_width(660)
         .content_height(720)
         .build();
+    let weak_dialog = dialog.downgrade();
+    let cfg = Rc::new(Settings::new(old.clone(), move |config| {
+        config.save().inspect_err(|e| {
+            if let Some(dialog) = weak_dialog.upgrade() {
+                dialog.add_toast(adw::Toast::new(&format!("Nicht gespeichert: {e}")));
+            }
+        })
+    }));
     dialog.add(&video_page(&cfg));
     dialog.add(&audio_page(&cfg));
     dialog.add(&general_page(&cfg, lib, &dialog));
     let lib2 = lib.clone();
     dialog.connect_closed(move |_| {
         let new = cfg.borrow().clone();
-        if new == old {
-            return;
+        if let Err(e) = cfg.save(&new) {
+            lib2.toast(&format!("Nicht gespeichert: {e}"));
         }
-        if let Err(e) = new.save() {
-            return lib2.toast(&format!("Nicht gespeichert: {e}"));
+        if *cfg.saved.borrow() == old {
+            return;
         }
         let lib = lib2.clone();
         background(
